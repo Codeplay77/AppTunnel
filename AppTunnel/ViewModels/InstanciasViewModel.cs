@@ -92,7 +92,15 @@ internal sealed class InstanciasViewModel : ObservableObject
     {
         if (PerfilSelecionado == null) return;
         try { _gerenciador.Lancar(PerfilSelecionado); }
-        catch { /* falha já registrada na Telemetria */ }
+        catch (Exception ex)
+        {
+            // O detalhe já está na Telemetria. Os handles da WinDivert só abrem no lançamento,
+            // então é aqui que aparece um driver bloqueado ou a máquina sem rede — e sem aviso
+            // o clique em "Lançar" pareceria não fazer nada.
+            System.Windows.MessageBox.Show(
+                $"Não consegui lançar '{PerfilSelecionado.Nome}':\n{ex.Message}",
+                "AppTunnel", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Error);
+        }
     }
 
     private void Encerrar()

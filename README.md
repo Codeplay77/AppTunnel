@@ -36,7 +36,7 @@ processo alvo (PID N)
 | Componente | Papel |
 |---|---|
 | `Motor/CamadaSocket.cs` | Observa CONNECT/CLOSE apenas dos PIDs alvo e mapeia porta local → instância |
-| `Motor/CamadaRede.cs` | NAT de saída: reescreve endereços entre o processo e o relay, descarta pacote sem mapeamento |
+| `Motor/CamadaRede.cs` | NAT de saída: reescreve endereços entre o processo e o relay; pacote sem mapeamento e tráfego loopback passam intocados |
 | `Motor/RelaySocks5.cs` | Aceita a conexão redirecionada e a repassa ao proxy |
 | `Motor/ClienteSocks5.cs` | Handshake SOCKS5 com autenticação usuário/senha |
 | `Motor/MotorProxy.cs` | Ciclo de vida: lançar processo suspenso, registrar vínculo, retomar, encerrar |
@@ -47,6 +47,13 @@ identificador comum às duas camadas do WinDivert e ao relay.
 O processo alvo é lançado com `CREATE_SUSPENDED`, o vínculo PID→instância é
 registrado, e só então a thread principal é retomada. Nenhum pacote pode
 preceder o mapeamento.
+
+Tudo que sai da máquina vai pelo proxy; o que não sai, não. Conexões do alvo
+para `127.0.0.0/8` (e para o próprio IP da máquina, link-local e multicast)
+ficam intactas: um proxy remoto não alcança o seu `localhost` — o SOCKS5 abriria
+o `localhost` *dele* —, e redirecioná-las prendia o app que conversa consigo
+mesmo por loopback (o `connect()` nunca completava e ele ficava reconectando).
+Na aba **Conexões** elas aparecem como `local` ou `direta`.
 
 ## Requisitos
 
@@ -72,6 +79,14 @@ O app lê e grava em uma pasta `config/` ao lado do próprio executável (não n
 diretório de trabalho — assim o comportamento não muda entre lançar pela IDE,
 por atalho ou por clique duplo). Ela é criada automaticamente no primeiro
 arranque.
+
+"Ao lado do executável" é a pasta do `.exe` que você abriu, inclusive no build
+single-file (`build-onefile.bat`): ele roda de uma pasta temporária de extração
+(`%TEMP%\.net\AppTunnel\<hash>`, que muda a cada build), então o app não usa
+`AppContext.BaseDirectory` para isso. Se a `config/` nova ainda não tem
+`proxies.txt` nem `perfis.json`, os que a versão anterior salvou na pasta
+temporária são copiados para ela no primeiro arranque (só cópia: a pasta antiga
+não é alterada).
 
 ### `config/proxies.txt`
 
@@ -195,6 +210,26 @@ retém nem bloqueia nada. Quem fecha essas lacunas na prática é a regra de
 firewall. Tráfego local não é afetado por ela, então o caminho proxiado continua
 funcionando normalmente.
 
+## Diagnóstico
+
+Tudo que o motor faz vai para `config/roproxy.log` (ao lado do executável, não
+no diretório de trabalho; gira para `roproxy.1.log` aos 5 MB) e para a aba
+**Log**. A gravação é assíncrona: nenhuma thread de pacotes espera disco. As
+primeiras linhas trazem como o app foi lançado, as interfaces IPv4 ativas e se há
+depurador anexado.
+
+Linhas úteis para entender uma queda:
+
+| Linha | O que diz |
+|---|---|
+| `CamadaRede aberta … IP local=…` / `CamadaRede fechada` | o intervalo em que o handle que retém o TCP da máquina existiu |
+| `CamadaRede: N recebidos, M reescritos, K sem SYN …` | batimento a cada 5 s (30 s se ocioso). Com a rede parada, `0 recebidos` = o laço não recebe nada; `sem SYN` alto = o `CONNECT` chega depois do SYN |
+| `o laço está há X ms no mesmo pacote` | o laço travou — é isso que segura o TCP de saída da máquina |
+| `CamadaSocket: CONNECT PID=… destino=…` | conexão do alvo observada; `conexão local do app` = loopback, não vai ao proxy |
+| `CamadaRede: SYN porta=… destino=… -> relay` (ou `-> direto`) | para onde a conexão foi |
+| `porta N reaproveitada — destino mudou de A para B` | reconexão na mesma porta local; vale o destino novo |
+| `pacote sem SYN visto` | o SYN escapou antes do mapeamento (é por isso que a regra de firewall é obrigatória) |
+
 ## Interface
 
 Quatro abas WPF com design moderno (Material Design inspired), atualizadas por polling (500 ms) sobre coleções concorrentes do motor — as threads do WinDivert nunca são bloqueadas para notificar a UI.
@@ -204,13 +239,21 @@ Quatro abas WPF com design moderno (Material Design inspired), atualizadas por p
 - **Instâncias** — nome, PID, proxy ativo, conexões ativas, bytes ↑↓, estado.
   Lançar, encerrar e trocar de proxy (permitido só com zero conexões ativas, para
   não trocar o IP de saída no meio de uma sessão).
-- **Conexões** — PID, destino, porta local, estado, bytes, duração, proxy usado.
+- **Conexões** — PID, destino, porta local, estado (`novo`, `local`, `direta`,
+  `conectando`, `ativa`, `fechada`, `erro`), bytes, duração, proxy usado.
 - **Proxies** — lista carregada do arquivo, latência do último teste, uso atual,
   teste em lote.
 - **Log** — eventos do motor.
 
 ## Limitações conhecidas
 
+- **A camada de rede só existe enquanto há instância ativa.** Nessa camada não
+  dá para filtrar por PID: o handle captura o TCP de saída da máquina inteira e
+  retém cada pacote até o laço devolvê-lo. Por isso ele abre no primeiro
+  lançamento e fecha ~5 s depois de a última instância sair — com o AppTunnel
+  aberto e ocioso a rede nem é tocada. Pausar o processo (breakpoint, *Break
+  All*, janela de exceção do depurador) com um alvo rodando para o TCP de toda a
+  máquina até a execução continuar.
 - **Só TCP e só IPv4.** UDP e IPv6 não são roteados por proxy; são bloqueados
   pela regra de firewall.
 - **DNS vaza por design.** A resolução de nomes sai pelo resolver local da

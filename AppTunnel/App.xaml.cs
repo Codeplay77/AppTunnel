@@ -1,5 +1,8 @@
+using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
 using System.Windows;
 using WinForms = System.Windows.Forms;
 using AppTunnel.Motor;
@@ -12,6 +15,7 @@ namespace AppTunnel;
 public partial class App : System.Windows.Application
 {
     private MotorProxy? _motor;
+    private Telemetria? _telemetria;
     private NotifyIcon? _notificacaoSilenciosa;
     private MainWindow? _janela;
     private bool _encerraSemInstancias;
@@ -38,16 +42,31 @@ public partial class App : System.Windows.Application
 
         _encerraSemInstancias = ModoSilencioso;
 
-        var telemetria = new Telemetria();
+        var telemetria = _telemetria = new Telemetria();
+        RegistrarDiagnosticoInicial(telemetria);
 
-        // Ancorado em AppContext.BaseDirectory (pasta do próprio .exe), não no
-        // diretório de trabalho do processo — esse muda dependendo de como o
-        // app é lançado (debugger da IDE, atalho, clique duplo), e um caminho
-        // relativo faz o app ler/gravar config em pastas diferentes conforme
-        // o lançamento, parecendo perder perfis/proxies salvos.
-        var pastaConfig = Path.Combine(AppContext.BaseDirectory, "config");
+        // Ancorado na pasta do próprio .exe (PastaApp), não no diretório de trabalho
+        // do processo — esse muda dependendo de como o app é lançado (debugger da
+        // IDE, atalho, clique duplo), e um caminho relativo faz o app ler/gravar
+        // config em pastas diferentes conforme o lançamento, parecendo perder
+        // perfis/proxies salvos. Também não é AppContext.BaseDirectory: no build
+        // single-file ele é a pasta temporária de extração (ver PastaApp).
+        var pastaConfig = PastaApp.Config;
         var caminhoProxies = Path.Combine(pastaConfig, "proxies.txt");
         var caminhoPerfis = Path.Combine(pastaConfig, "perfis.json");
+
+        try
+        {
+            var origem = PastaApp.MigrarConfigAntiga();
+            if (origem != null)
+                telemetria.Registrar(NivelLog.Info,
+                    $"Configuração trazida de '{origem}' para '{pastaConfig}' (cópia: a pasta antiga não foi alterada)");
+        }
+        catch (Exception ex)
+        {
+            telemetria.Registrar(NivelLog.Aviso, $"Não consegui trazer a configuração da pasta antiga: {ex.Message}");
+        }
+
         Directory.CreateDirectory(pastaConfig);
 
         // proxies é uma List<ProxyCfg> única, compartilhada por referência entre
@@ -80,11 +99,15 @@ public partial class App : System.Windows.Application
         _janela = new MainWindow { DataContext = vm };
 
         HubComunicacao.IniciarServidor(
-            aoLancar: id => Dispatcher.Invoke(() => LancarPerfilPorId(id, perfis, gerenciador)),
+            aoLancar: id => Dispatcher.Invoke(() =>
+            {
+                if (!LancarPerfilPorId(id, perfis, gerenciador))
+                    EncerrarSeOcioso();
+            }),
             aoMostrar: () => Dispatcher.Invoke(MostrarJanela));
 
-        if (PerfilSolicitadoId != null)
-            LancarPerfilPorId(PerfilSolicitadoId.Value, perfis, gerenciador);
+        if (PerfilSolicitadoId != null && !LancarPerfilPorId(PerfilSolicitadoId.Value, perfis, gerenciador) && EncerrarSeOcioso())
+            return;
 
         if (!ModoSilencioso)
         {
@@ -105,7 +128,45 @@ public partial class App : System.Windows.Application
     {
         _motor?.Dispose();
         _notificacaoSilenciosa?.Dispose();
+        _telemetria?.Dispose(); // por último: grava o que o Dispose do motor registrou
         base.OnExit(e);
+    }
+
+    // Primeiras linhas do log: com elas, quem lê sabe como o app foi lançado e em que rede.
+    // Também liga o registro de exceção não tratada — sem isso um crash na partida some sem
+    // deixar rastro, e com a CamadaRede aberta é justamente o que deixa a rede parada.
+    private void RegistrarDiagnosticoInicial(Telemetria telemetria)
+    {
+        telemetria.Registrar(NivelLog.Info,
+            $"AppTunnel iniciado: PID={Environment.ProcessId}, SO={Environment.OSVersion.Version}, " +
+            $"silencioso={ModoSilencioso}, perfil={PerfilSolicitadoId?.ToString() ?? "-"}, log={telemetria.CaminhoArquivo}");
+
+        if (Debugger.IsAttached)
+            telemetria.Registrar(NivelLog.Aviso,
+                "Depurador anexado: pausar o AppTunnel (breakpoint, Break All, exceção não tratada) com um alvo rodando " +
+                "retém o TCP de saída da máquina inteira até a execução continuar.");
+
+        try
+        {
+            var interfaces = NetworkInterface.GetAllNetworkInterfaces()
+                .Where(n => n.OperationalStatus == OperationalStatus.Up && n.NetworkInterfaceType != NetworkInterfaceType.Loopback)
+                .SelectMany(n => n.GetIPProperties().UnicastAddresses
+                    .Where(a => a.Address.AddressFamily == AddressFamily.InterNetwork)
+                    .Select(a => $"{n.Name}={a.Address}"));
+            telemetria.Registrar(NivelLog.Info, $"Interfaces IPv4 ativas: {string.Join(", ", interfaces)}");
+        }
+        catch (Exception ex)
+        {
+            telemetria.Registrar(NivelLog.Aviso, $"Não consegui listar as interfaces de rede: {ex.Message}");
+        }
+
+        AppDomain.CurrentDomain.UnhandledException += (_, args) =>
+        {
+            telemetria.Registrar(NivelLog.Erro, $"Exceção não tratada (encerrando={args.IsTerminating}): {args.ExceptionObject}");
+            telemetria.Dispose(); // grava antes de o processo morrer
+        };
+        DispatcherUnhandledException += (_, args) =>
+            telemetria.Registrar(NivelLog.Erro, $"Exceção não tratada na interface: {args.Exception}");
     }
 
     private static void ParseArgumentos(string[] args)
@@ -137,17 +198,37 @@ public partial class App : System.Windows.Application
         _notificacaoSilenciosa.Visible = false;
     }
 
-    private void LancarPerfilPorId(int perfilId, IReadOnlyList<Perfil> perfis, GerenciadorInstancias gerenciador)
+    // false só quando o lançamento falhou (perfil inexistente não conta: não há o que lançar).
+    private bool LancarPerfilPorId(int perfilId, IReadOnlyList<Perfil> perfis, GerenciadorInstancias gerenciador)
     {
         var perfil = perfis.FirstOrDefault(p => p.Id == perfilId);
-        if (perfil == null) return;
+        if (perfil == null) return true;
 
         try
         {
             var instancia = gerenciador.Lancar(perfil);
             MonitorarSaidaInstancia(instancia.Pid);
+            return true;
         }
-        catch { /* falha já registrada na Telemetria */ }
+        catch (Exception ex)
+        {
+            // O detalhe já está na Telemetria. Os handles da WinDivert só abrem no lançamento,
+            // então é aqui que aparece um driver bloqueado ou a máquina sem rede — e no modo
+            // silencioso não há janela para mostrar isso de outro jeito.
+            System.Windows.MessageBox.Show(
+                $"Não consegui lançar '{perfil.Nome}':\n{ex.Message}",
+                "AppTunnel", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Error);
+            return false;
+        }
+    }
+
+    // Modo silencioso, sem janela e sem nenhuma instância rodando: nada mantém o hub útil.
+    private bool EncerrarSeOcioso()
+    {
+        if (!_encerraSemInstancias || _motor?.Instancias.Any() == true) return false;
+
+        Shutdown(1);
+        return true;
     }
 
     private void MonitorarSaidaInstancia(uint pid)

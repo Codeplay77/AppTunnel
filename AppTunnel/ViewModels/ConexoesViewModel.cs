@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Windows.Threading;
+using AppTunnel.Modelos;
 using AppTunnel.Motor;
 
 namespace AppTunnel.ViewModels;
@@ -30,11 +31,11 @@ internal sealed class ConexoesViewModel : ObservableObject
             vistas.Add(conexao.PortaLocal);
             if (!_porPorta.TryGetValue(conexao.PortaLocal, out var linha))
             {
-                var destino = $"{FormatarIp(conexao.IpDestino)}:{conexao.PortaDestino}";
-                linha = new ConexaoRowVM(conexao.PortaLocal, conexao.Pid, destino);
+                linha = new ConexaoRowVM(conexao.PortaLocal, conexao.Pid, FormatarDestino(conexao));
                 _porPorta[conexao.PortaLocal] = linha;
                 Linhas.Add(linha);
             }
+            linha.Destino = FormatarDestino(conexao);
             linha.Estado = conexao.Estado;
             linha.Enviados = conexao.Enviados;
             linha.Recebidos = conexao.Recebidos;
@@ -51,5 +52,6 @@ internal sealed class ConexoesViewModel : ObservableObject
         }
     }
 
-    private static string FormatarIp(uint v) => $"{(byte)(v >> 24)}.{(byte)(v >> 16)}.{(byte)(v >> 8)}.{(byte)v}";
+    private static string FormatarDestino(Conexao conexao) =>
+        conexao.IpDestino == 0 ? "—" : $"{EnderecoIp.Formatar(conexao.IpDestino)}:{conexao.PortaDestino}";
 }

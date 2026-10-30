@@ -102,6 +102,18 @@ internal sealed class RelaySocks5
             return; // fail-closed: sem mapeamento, encerra
         }
 
+        // Rede de segurança: a CamadaRede não redireciona loopback/local, mas se um destino
+        // assim chegasse aqui o proxy abriria o localhost *dele* — e um IpDestino zerado
+        // viraria CONNECT 0.0.0.0:0. Fail-closed, sem mexer no estado do proxy (não é falha dele).
+        if (conexao.IpDestino == 0 || EnderecoIp.EhLocal(conexao.IpDestino))
+        {
+            _telemetria.Registrar(NivelLog.Aviso,
+                $"RelaySocks5: porta={portaLocal} PID={conexao.Pid} destino={FormatarIp(conexao.IpDestino)}:{conexao.PortaDestino} não pode passar pelo proxy (destino local ou desconhecido) — encerrando");
+            conexao.Estado = "fechada";
+            conexao.Marca = Environment.TickCount64;
+            return;
+        }
+
         _telemetria.Registrar(NivelLog.Info,
             $"RelaySocks5: conexão aceita porta={portaLocal} PID={conexao.Pid} destino={FormatarIp(conexao.IpDestino)}:{conexao.PortaDestino}");
 

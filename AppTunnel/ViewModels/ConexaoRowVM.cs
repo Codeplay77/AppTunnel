@@ -4,7 +4,11 @@ internal sealed class ConexaoRowVM : ObservableObject
 {
     public ushort PortaLocal { get; }
     public uint Pid { get; }
-    public string Destino { get; }
+
+    // Não é fixo: o destino real só é conhecido quando a CamadaRede vê o SYN, e a
+    // linha costuma nascer um polling antes disso.
+    private string _destino;
+    public string Destino { get => _destino; set => Set(ref _destino, value); }
 
     private string _estado = "";
     public string Estado { get => _estado; set => Set(ref _estado, value); }
@@ -25,6 +29,6 @@ internal sealed class ConexaoRowVM : ObservableObject
     {
         PortaLocal = portaLocal;
         Pid = pid;
-        Destino = destino;
+        _destino = destino;
     }
 }

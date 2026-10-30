@@ -44,8 +44,8 @@ internal static class HubComunicacao
 
     // Só deve ser chamado quando TornarSeHub() já disse que existe um hub.
     // Repassa o pedido (lançar perfil e/ou mostrar janela) esperando o hub
-    // abrir o pipe. Retorna false só se o hub morreu antes disso (ex.:
-    // WinDivertOpen falhou e ele já mostrou o próprio erro) — nesse caso não
+    // abrir o pipe. Retorna false só se o hub morreu antes disso (ex.: o relay
+    // não achou porta livre e ele já mostrou o próprio erro) — nesse caso não
     // há o que fazer além de encerrar.
     public static bool TentarDelegar(int? perfilId, bool mostrarJanela)
     {
