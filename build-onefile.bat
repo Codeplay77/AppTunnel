@@ -12,5 +12,6 @@ if errorlevel 1 (
 )
 
 echo.
-echo Build concluido: bin\x64\Release\net8.0-windows\win-x64\publish\
+echo Build concluido: %~dp0AppTunnel\bin\x64\Release\net8.0-windows\win-x64\publish\AppTunnel.exe
+echo A pasta config\ (perfis, proxies e log) fica ao lado desse .exe.
 pause
